@@ -128,6 +128,16 @@ def db_add_point(user_id, amount=1.0):
     conn.commit()
     conn.close()
 
+def db_deduct_points(user_id, amount):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute(
+        "UPDATE users SET points = points - ? WHERE user_id=?",
+        (amount, user_id)
+    )
+    conn.commit()
+    conn.close()
+
 def db_set_channels_joined(user_id):
     conn = get_conn()
     c = conn.cursor()
@@ -431,6 +441,10 @@ async def check_join_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     user  = query.from_user
+    user_data = db_get_user(user.id)
+    if user_data[5] == 1:
+        await query.answer("❌ Tum pehle hi panel le chuke ho!", show_alert=True)
+        return
 
     if db_is_banned(user.id):
         await query.answer("🚫 Tum ban ho.", show_alert=True)
@@ -476,6 +490,7 @@ async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown"
         )
         db_mark_file_given(user.id)
+        db_deduct_points(user.id, POINTS_REQUIRED)
 
         # Admin ko alert
         uname = f"@{user.username}" if user.username else user.full_name

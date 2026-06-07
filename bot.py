@@ -784,7 +784,7 @@ def main():
     app.job_queue.run_daily(daily_report_job, time=dtime(hour=9, minute=0))
 
     logger.info("✅ Bot started!")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.run_polling(allowed_updates=Update.ALL_TYPES, poll_interval=0.5, timeout=10)
 
 if __name__ == "__main__":
     main()

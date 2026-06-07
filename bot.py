@@ -491,6 +491,8 @@ async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         db_mark_file_given(user.id)
         db_deduct_points(user.id, POINTS_REQUIRED)
+        logger.info(f"Panel claimed by {user.id}")
+        logger.info("Sending admin alert...")
 
         # Admin ko alert
         uname = f"@{user.username}" if user.username else user.full_name

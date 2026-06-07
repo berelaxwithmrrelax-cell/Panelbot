@@ -505,8 +505,7 @@ async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"💰 Points: {points}\n"
                 f"📊 Referrals: {db_count_referrals(user.id)}\n"
                 f"🕐 Time: {datetime.now().strftime('%d-%m-%Y %H:%M')}"
-            ),
-            parse_mode="Markdown"
+            )
         )
     except Exception as e:
         logger.error(f"Panel send error: {e}")
@@ -585,7 +584,7 @@ async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += f"{medals[i]} {name} — *{refs}* referral{'s' if refs != 1 else ''}\n"
     if not rows:
         text += "_Abhi koi referral nahi hua_"
-    await update.message.reply_text(text, parse_mode="Markdown")
+    await update.message.reply_text(text)
 
 # ══════════════════════════════════════════════════════════
 # ADMIN COMMANDS
@@ -686,7 +685,7 @@ async def checkuser_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🎁 Last Daily: `{last_daily or 'Never'}`\n"
             f"🔁 Referred By: `{ref_by or 'None'}`"
         )
-        await update.message.reply_text(text, parse_mode="Markdown")
+        await update.message.reply_text(text)
     except ValueError:
         await update.message.reply_text("❌ Invalid user ID")
 
@@ -701,7 +700,7 @@ async def suspicious_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         name  = f"@{uname}" if uname else fname or "Unknown"
         pts_d = int(pts) if pts == int(pts) else pts
         text += f"• {name} | `{uid}` | Pts: {pts_d}\n"
-    await update.message.reply_text(text, parse_mode="Markdown")
+    await update.message.reply_text(text)
 
 # ── Broadcast ─────────────────────────────────────────────
 broadcast_state = {}

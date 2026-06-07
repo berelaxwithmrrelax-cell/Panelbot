@@ -621,7 +621,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @admin_only
 async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = db_get_recent_users(10)
-    text = "👥 *Last 10 Users:*\n\n"
+    text = "👥 Last 10 Users:\n\n"
     for uid, uname, fname, pts, fg, jat in rows:
         name  = f"@{uname}" if uname else fname or "Unknown"
         pts_d = int(pts) if pts == int(pts) else pts
@@ -629,7 +629,7 @@ async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += f"• {name} | `{uid}` | Pts: {pts_d} | Panel: {panel}\n"
     if not rows:
         text += "_Koi user nahi_"
-    await update.message.reply_text(text, parse_mode="Markdown")
+    await update.message.reply_text(text)
 
 @admin_only
 async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):

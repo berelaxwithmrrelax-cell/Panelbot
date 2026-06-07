@@ -775,10 +775,15 @@ def main():
     app.add_handler(CommandHandler("broadcastjoin", broadcastjoin_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
 
-    # File handler (admin ke liye)
-    app.add_handler(MessageHandler(filters.Document.ALL & filters.User(ADMIN_ID), handle_admin_file))
-    # Text handler (broadcast ke liye)
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.User(ADMIN_ID), handle_admin_text))
+    # File handler
+app.add_handler(MessageHandler(filters.Document.ALL & filters.User(ADMIN_ID), handle_admin_file))
+
+# Callback buttons
+app.add_handler(CallbackQueryHandler(check_join_cb, pattern="^check_join$"))
+app.add_handler(CallbackQueryHandler(get_panel_cb, pattern="^get_panel$"))
+
+# Text handler
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.User(ADMIN_ID), handle_admin_text))
 
     # Daily report 9 AM
     app.job_queue.run_daily(daily_report_job, time=dtime(hour=9, minute=0))

@@ -4,7 +4,7 @@ import os
 from datetime import datetime, time as dtime
 import asyncio
 from dotenv import load_dotenv
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     ContextTypes, MessageHandler, filters
@@ -18,7 +18,6 @@ BOT_TOKEN       = os.getenv("BOT_TOKEN")
 ADMIN_ID        = int(os.getenv("ADMIN_ID"))
 CHANNEL_1       = "@earningloots2612"
 CHANNEL_2       = "@earningdiscussloot"
-PANEL_FILE      = "Star__2___1_.html"
 POINTS_REQUIRED = 2
 DAILY_POINTS    = 0.5
 
@@ -37,16 +36,16 @@ def init_db():
     c = conn.cursor()
     c.execute("""
         CREATE TABLE IF NOT EXISTS users (
-            user_id       INTEGER PRIMARY KEY,
-            username      TEXT DEFAULT '',
-            full_name     TEXT DEFAULT '',
-            points        REAL DEFAULT 0,
-            referred_by   INTEGER DEFAULT NULL,
-            file_given    INTEGER DEFAULT 0,
-            is_banned     INTEGER DEFAULT 0,
-            is_suspicious INTEGER DEFAULT 0,
-            joined_at     TEXT DEFAULT (datetime('now')),
-            last_daily    TEXT DEFAULT NULL,
+            user_id         INTEGER PRIMARY KEY,
+            username        TEXT DEFAULT '',
+            full_name       TEXT DEFAULT '',
+            points          REAL DEFAULT 0,
+            referred_by     INTEGER DEFAULT NULL,
+            file_given      INTEGER DEFAULT 0,
+            is_banned       INTEGER DEFAULT 0,
+            is_suspicious   INTEGER DEFAULT 0,
+            joined_at       TEXT DEFAULT (datetime('now')),
+            last_daily      TEXT DEFAULT NULL,
             channels_joined INTEGER DEFAULT 0
         )
     """)
@@ -61,14 +60,37 @@ def init_db():
     """)
     c.execute("""
         CREATE TABLE IF NOT EXISTS daily_stats (
-            date        TEXT PRIMARY KEY,
-            new_users   INTEGER DEFAULT 0,
+            date         TEXT PRIMARY KEY,
+            new_users    INTEGER DEFAULT 0,
             panels_given INTEGER DEFAULT 0
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT
         )
     """)
     conn.commit()
     conn.close()
 
+# ── Settings (file_id store karne ke liye) ───────────────
+def db_get_setting(key):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("SELECT value FROM settings WHERE key=?", (key,))
+    row = c.fetchone()
+    conn.close()
+    return row[0] if row else None
+
+def db_set_setting(key, value):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (key, value))
+    conn.commit()
+    conn.close()
+
+# ── User DB Functions ─────────────────────────────────────
 def db_get_user(user_id):
     conn = get_conn()
     c = conn.cursor()
@@ -166,13 +188,6 @@ def db_ban_user(user_id, val=1):
     conn.commit()
     conn.close()
 
-def db_flag_suspicious(user_id):
-    conn = get_conn()
-    c = conn.cursor()
-    c.execute("UPDATE users SET is_suspicious=1 WHERE user_id=?", (user_id,))
-    conn.commit()
-    conn.close()
-
 def db_check_daily(user_id):
     conn = get_conn()
     c = conn.cursor()
@@ -208,7 +223,7 @@ def db_get_stats():
     today = datetime.now().strftime("%Y-%m-%d")
     c.execute("SELECT new_users, panels_given FROM daily_stats WHERE date=?", (today,))
     row = c.fetchone()
-    today_users = row[0] if row else 0
+    today_users  = row[0] if row else 0
     today_panels = row[1] if row else 0
     conn.close()
     return total, joined, panels, banned, suspicious, today_users, today_panels
@@ -258,10 +273,7 @@ def db_get_broadcast_targets(only_no_panel=False):
 def db_get_weekly_stats():
     conn = get_conn()
     c = conn.cursor()
-    c.execute("""
-        SELECT date, new_users, panels_given FROM daily_stats
-        ORDER BY date DESC LIMIT 7
-    """)
+    c.execute("SELECT date, new_users, panels_given FROM daily_stats ORDER BY date DESC LIMIT 7")
     rows = c.fetchall()
     conn.close()
     return rows
@@ -299,6 +311,32 @@ def build_main_msg(bot_username, user_id, points, ref_count):
 
     kb = [[InlineKeyboardButton("📦 Get Your Panel", callback_data="get_panel")]]
     return text, InlineKeyboardMarkup(kb)
+
+# ── Referral point dena ───────────────────────────────────
+async def process_referral(context, user_id):
+    user_row = db_get_user(user_id)
+    if not user_row:
+        return
+    ref_id = user_row[4]  # referred_by
+    if not ref_id:
+        return
+    if db_referral_exists(ref_id, user_id):
+        return
+    ref_user = db_get_user(ref_id)
+    if not ref_user or ref_user[6] == 1:  # banned
+        return
+
+    db_add_referral(ref_id, user_id)
+    db_add_point(ref_id, 1.0)
+    ref_pts   = db_get_points(ref_id)
+    ref_count = db_count_referrals(ref_id)
+    bot_me    = await context.bot.get_me()
+    notif_text, notif_kb = build_main_msg(bot_me.username, ref_id, ref_pts, ref_count)
+    notif_text = f"🎉 *New Referral!*\n\n" + notif_text
+    try:
+        await context.bot.send_message(ref_id, notif_text, parse_mode="Markdown", reply_markup=notif_kb)
+    except Exception as e:
+        logger.warning(f"Could not notify referrer {ref_id}: {e}")
 
 # ── /start ────────────────────────────────────────────────
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -342,31 +380,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Both joined
     db_set_channels_joined(user.id)
-
-    # Give referral point (only if new user and both channels joined)
-    user_row = db_get_user(user.id)
-    ref_id = user_row[4] if user_row else None  # referred_by column
-    if is_new and ref_id and not db_referral_exists(ref_id, user.id):
-        ref_user = db_get_user(ref_id)
-        if ref_user and ref_user[7] == 0:  # not banned
-            db_add_referral(ref_id, user.id)
-            db_add_point(ref_id, 1.0)
-            ref_pts   = db_get_points(ref_id)
-            ref_count = db_count_referrals(ref_id)
-            bot_me    = await context.bot.get_me()
-            notif_text, notif_kb = build_main_msg(bot_me.username, ref_id, ref_pts, ref_count)
-            notif_text = f"🎉 *New Referral!*\n\n" + notif_text
-            try:
-                await context.bot.send_message(
-                    chat_id=ref_id,
-                    text=notif_text,
-                    parse_mode="Markdown",
-                    reply_markup=notif_kb
-                )
-            except Exception as e:
-                logger.warning(f"Could not notify referrer {ref_id}: {e}")
+    if is_new:
+        await process_referral(context, user.id)
 
     bot_me    = await context.bot.get_me()
     points    = db_get_points(user.id)
@@ -378,7 +394,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def check_join_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    user = query.from_user
+    user  = query.from_user
 
     if db_is_banned(user.id):
         await query.edit_message_text("🚫 Tum ban ho.")
@@ -403,24 +419,7 @@ async def check_join_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     db_set_channels_joined(user.id)
-
-    # Process referral if pending
-    user_row = db_get_user(user.id)
-    ref_id   = user_row[4] if user_row else None
-    if ref_id and not db_referral_exists(ref_id, user.id):
-        ref_user = db_get_user(ref_id)
-        if ref_user and ref_user[7] == 0:
-            db_add_referral(ref_id, user.id)
-            db_add_point(ref_id, 1.0)
-            ref_pts   = db_get_points(ref_id)
-            ref_count = db_count_referrals(ref_id)
-            bot_me    = await context.bot.get_me()
-            notif_text, notif_kb = build_main_msg(bot_me.username, ref_id, ref_pts, ref_count)
-            notif_text = f"🎉 *New Referral!*\n\n" + notif_text
-            try:
-                await context.bot.send_message(ref_id, notif_text, parse_mode="Markdown", reply_markup=notif_kb)
-            except Exception:
-                pass
+    await process_referral(context, user.id)
 
     bot_me    = await context.bot.get_me()
     points    = db_get_points(user.id)
@@ -454,27 +453,31 @@ async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if not os.path.exists(PANEL_FILE):
-        await query.answer("❌ File available nahi. Admin se contact karo.", show_alert=True)
+    # File ID check karo
+    panel_file_id = db_get_setting("panel_file_id")
+    if not panel_file_id:
+        await query.answer(
+            "⏳ Panel abhi setup ho raha hai.\nThodi der mein try karo!",
+            show_alert=True
+        )
         return
 
     await query.answer("✅ Panel bheja ja raha hai!", show_alert=False)
 
     try:
-        with open(PANEL_FILE, "rb") as f:
-            await context.bot.send_document(
-                chat_id=user.id,
-                document=InputFile(f, filename="StarPanel.html"),
-                caption=(
-                    "🎉 *Congratulations!*\n\n"
-                    "✅ Tumhara *Star Panel* yahan hai!\n"
-                    "File download karo aur enjoy karo 🚀"
-                ),
-                parse_mode="Markdown"
-            )
+        await context.bot.send_document(
+            chat_id=user.id,
+            document=panel_file_id,
+            caption=(
+                "🎉 *Congratulations!*\n\n"
+                "✅ Tumhara *Star Panel* yahan hai!\n"
+                "File download karo aur enjoy karo 🚀"
+            ),
+            parse_mode="Markdown"
+        )
         db_mark_file_given(user.id)
 
-        # Alert admin
+        # Admin ko alert
         uname = f"@{user.username}" if user.username else user.full_name
         await context.bot.send_message(
             chat_id=ADMIN_ID,
@@ -492,24 +495,57 @@ async def get_panel_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Panel send error: {e}")
         await context.bot.send_message(user.id, "❌ Error aaya. Admin se contact karo.")
 
+# ── /setpanel — Admin file upload kare ───────────────────
+async def setpanel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    await update.message.reply_text(
+        "📁 *Panel File Bhejo!*\n\n"
+        "Ab is chat mein HTML file bhejo.\n"
+        "Bot automatically save kar lega! ✅",
+        parse_mode="Markdown"
+    )
+
+async def handle_admin_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user.id != ADMIN_ID:
+        return
+
+    # Broadcast mode check
+    if ADMIN_ID in broadcast_state:
+        await handle_broadcast_msg(update, context)
+        return
+
+    # File save karo
+    doc = update.message.document
+    if not doc:
+        return
+
+    file_id = doc.file_id
+    db_set_setting("panel_file_id", file_id)
+    await update.message.reply_text(
+        "✅ *Panel File Save Ho Gayi!*\n\n"
+        f"📄 File Name: `{doc.file_name}`\n"
+        f"🆔 File ID saved!\n\n"
+        "Ab users ko panel milega jab 2 points honge! 🎉",
+        parse_mode="Markdown"
+    )
+
 # ── /daily ────────────────────────────────────────────────
 async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if db_is_banned(user.id):
         await update.message.reply_text("🚫 Tum ban ho.")
         return
-
     if not db_get_user(user.id):
         await update.message.reply_text("Pehle /start karo!")
         return
-
     if not db_check_daily(user.id):
         await update.message.reply_text(
             "⏰ *Daily reward pehle le chuke ho!*\n\nKal wapas aao! 🌅",
             parse_mode="Markdown"
         )
         return
-
     db_add_point(user.id, DAILY_POINTS)
     db_set_daily(user.id)
     pts = db_get_points(user.id)
@@ -524,11 +560,11 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ── /leaderboard ──────────────────────────────────────────
 async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows  = db_get_leaderboard(10)
+    rows   = db_get_leaderboard(10)
     medals = ["🥇","🥈","🥉","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
-    text  = "🏆 *Top Referrers Leaderboard*\n\n"
+    text   = "🏆 *Top Referrers Leaderboard*\n\n"
     for i, (uid, uname, fname, refs) in enumerate(rows):
-        name = f"@{uname}" if uname else fname or "Unknown"
+        name  = f"@{uname}" if uname else fname or "Unknown"
         text += f"{medals[i]} {name} — *{refs}* referral{'s' if refs != 1 else ''}\n"
     if not rows:
         text += "_Abhi koi referral nahi hua_"
@@ -537,7 +573,6 @@ async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ══════════════════════════════════════════════════════════
 # ADMIN COMMANDS
 # ══════════════════════════════════════════════════════════
-
 def admin_only(func):
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if update.effective_user.id != ADMIN_ID:
@@ -549,24 +584,23 @@ def admin_only(func):
 @admin_only
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     total, joined, panels, banned, suspicious, today_u, today_p = db_get_stats()
-    weekly = db_get_weekly_stats()
-
+    weekly      = db_get_weekly_stats()
+    panel_ready = "✅ Ready" if db_get_setting("panel_file_id") else "❌ Upload karo! (/setpanel)"
     text = (
         f"📊 *Bot Statistics*\n\n"
         f"👥 *Total Users:* `{total}`\n"
         f"✅ *Channels Joined:* `{joined}`\n"
         f"📦 *Panel Mila:* `{panels}`\n"
         f"🚫 *Banned:* `{banned}`\n"
-        f"⚠️ *Suspicious:* `{suspicious}`\n\n"
+        f"⚠️ *Suspicious:* `{suspicious}`\n"
+        f"📁 *Panel File:* {panel_ready}\n\n"
         f"📅 *Aaj Ka Report:*\n"
         f"  • New Users: `{today_u}`\n"
         f"  • Panels Given: `{today_p}`\n\n"
         f"📈 *Last 7 Days:*\n"
     )
     for date, nu, np in reversed(weekly):
-        bar = "▓" * min(nu, 10) + "░" * max(0, 10 - nu)
-        text += f"  `{date}` | Users: {nu} | Panels: {np}\n"
-
+        text += f"  `{date}` | 👥 {nu} users | 📦 {np} panels\n"
     await update.message.reply_text(text, parse_mode="Markdown")
 
 @admin_only
@@ -574,10 +608,10 @@ async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = db_get_recent_users(10)
     text = "👥 *Last 10 Users:*\n\n"
     for uid, uname, fname, pts, fg, jat in rows:
-        name    = f"@{uname}" if uname else fname or "Unknown"
-        pts_d   = int(pts) if pts == int(pts) else pts
-        panel   = "✅" if fg else "❌"
-        text   += f"• {name} | ID: `{uid}` | Pts: {pts_d} | Panel: {panel}\n"
+        name  = f"@{uname}" if uname else fname or "Unknown"
+        pts_d = int(pts) if pts == int(pts) else pts
+        panel = "✅" if fg else "❌"
+        text += f"• {name} | `{uid}` | Pts: {pts_d} | Panel: {panel}\n"
     if not rows:
         text += "_Koi user nahi_"
     await update.message.reply_text(text, parse_mode="Markdown")
@@ -612,8 +646,8 @@ async def checkuser_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: `/checkuser [user_id]`", parse_mode="Markdown")
         return
     try:
-        uid  = int(context.args[0])
-        row  = db_get_user(uid)
+        uid = int(context.args[0])
+        row = db_get_user(uid)
         if not row:
             await update.message.reply_text("❌ User nahi mila.")
             return
@@ -649,17 +683,17 @@ async def suspicious_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for uid, uname, fname, pts in rows:
         name  = f"@{uname}" if uname else fname or "Unknown"
         pts_d = int(pts) if pts == int(pts) else pts
-        text += f"• {name} | ID: `{uid}` | Pts: {pts_d}\n"
+        text += f"• {name} | `{uid}` | Pts: {pts_d}\n"
     await update.message.reply_text(text, parse_mode="Markdown")
 
-# Broadcast state
+# ── Broadcast ─────────────────────────────────────────────
 broadcast_state = {}
 
 @admin_only
 async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     broadcast_state[ADMIN_ID] = "all"
     await update.message.reply_text(
-        "📢 *Broadcast Message*\n\nSabko bhejne ke liye message likho:\n_(/cancel se cancel karo)_",
+        "📢 *Broadcast*\n\nSabko message bhejne ke liye likho:\n_(/cancel se cancel karo)_",
         parse_mode="Markdown"
     )
 
@@ -667,7 +701,7 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def broadcastjoin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     broadcast_state[ADMIN_ID] = "nopanel"
     await update.message.reply_text(
-        "📢 *Broadcast (No Panel Users)*\n\nSirf unhe bhejoge jinhone panel nahi liya.\nMessage likho:\n_(cancel karne ke liye /cancel)_",
+        "📢 *Broadcast (No Panel Users)*\n\nMessage likho:\n_(/cancel se cancel karo)_",
         parse_mode="Markdown"
     )
 
@@ -677,21 +711,13 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         del broadcast_state[ADMIN_ID]
     await update.message.reply_text("❌ Cancel ho gaya.")
 
-async def handle_admin_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if user.id != ADMIN_ID:
-        return
-    if ADMIN_ID not in broadcast_state:
-        return
-
-    mode = broadcast_state.pop(ADMIN_ID)
-    msg  = update.message.text
+async def handle_broadcast_msg(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    mode    = broadcast_state.pop(ADMIN_ID)
+    msg     = update.message.text
     targets = db_get_broadcast_targets(only_no_panel=(mode == "nopanel"))
-
-    sent = 0
-    failed = 0
-    await update.message.reply_text(f"⏳ Sending to {len(targets)} users...")
-
+    sent    = 0
+    failed  = 0
+    await update.message.reply_text(f"⏳ {len(targets)} users ko bhej raha hoon...")
     for uid in targets:
         try:
             await context.bot.send_message(uid, msg)
@@ -699,13 +725,16 @@ async def handle_admin_message(update: Update, context: ContextTypes.DEFAULT_TYP
             await asyncio.sleep(0.05)
         except Exception:
             failed += 1
-
     await update.message.reply_text(
-        f"✅ *Broadcast Done!*\n\n"
-        f"📤 Sent: `{sent}`\n"
-        f"❌ Failed: `{failed}`",
+        f"✅ *Broadcast Done!*\n\n📤 Sent: `{sent}`\n❌ Failed: `{failed}`",
         parse_mode="Markdown"
     )
+
+async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if ADMIN_ID in broadcast_state:
+        await handle_broadcast_msg(update, context)
 
 # ── Daily Auto Report ─────────────────────────────────────
 async def daily_report_job(context: ContextTypes.DEFAULT_TYPE):
@@ -735,6 +764,7 @@ def main():
     app.add_handler(CommandHandler("leaderboard", leaderboard_cmd))
 
     # Admin commands
+    app.add_handler(CommandHandler("setpanel", setpanel_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("users", users_cmd))
     app.add_handler(CommandHandler("ban", ban_cmd))
@@ -745,16 +775,13 @@ def main():
     app.add_handler(CommandHandler("broadcastjoin", broadcastjoin_cmd))
     app.add_handler(CommandHandler("cancel", cancel_cmd))
 
-    # Callbacks
-    app.add_handler(CallbackQueryHandler(check_join_cb, pattern="^check_join$"))
-    app.add_handler(CallbackQueryHandler(get_panel_cb, pattern="^get_panel$"))
+    # File handler (admin ke liye)
+    app.add_handler(MessageHandler(filters.Document.ALL & filters.User(ADMIN_ID), handle_admin_file))
+    # Text handler (broadcast ke liye)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.User(ADMIN_ID), handle_admin_text))
 
-    # Admin broadcast message handler
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_message))
-
-    # Daily report at 9 AM
-    job_queue = app.job_queue
-    job_queue.run_daily(daily_report_job, time=dtime(hour=9, minute=0))
+    # Daily report 9 AM
+    app.job_queue.run_daily(daily_report_job, time=dtime(hour=9, minute=0))
 
     logger.info("✅ Bot started!")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
